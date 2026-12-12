@@ -1,42 +1,42 @@
 # pyRAK
 
-Fournis le menu du RAK (restaurant de l'IMT Atlantique) via un chatbot sur Facebook à 
-l'aide de l'url http://services.telecom-bretagne.eu/rak/.
+Bot Messenger qui fournit les horaires et les menus du restaurant de
+l’IMT Atlantique. Les commandes reconnues incluent « Menu midi », « Menu
+soir », « Menu cafétéria », « Horaires » et « Partager ».
 
-## Running Locally Heroku server
-
-Make sure you have Python [installed properly](http://install.python-guide.org).  Also, install the [Heroku Toolbelt](https://toolbelt.heroku.com/) and [Postgres](https://devcenter.heroku.com/articles/heroku-postgresql#local-setup).
-
-```sh
-$ cd pyRAK
-
-$ pip install -r requirements.txt
-
-$ createdb pyRAK
-
-$ python manage.py migrate
-$ python manage.py collectstatic
-
-$ heroku local
-```
-
-Your app should now be running on [localhost:5000](http://localhost:5000/).
-
-## Deploying pyRAK to Heroku
+## Installation locale
 
 ```sh
-$ heroku create
-$ git push heroku master
-
-$ heroku run python manage.py migrate
-$ heroku open
+python3.12 -m venv .venv
+. .venv/bin/activate
+python -m pip install -r requirements.txt
+python -m unittest -v
 ```
-or
 
-[![Deploy](https://www.herokucdn.com/deploy/button.png)](https://heroku.com/deploy)
+Les tests utilisent le client Flask et des réponses simulées. Ils ne nécessitent
+aucune clé ni base de données.
 
-## Documentation
+## Configuration Messenger
 
-For more information about using Python on Heroku, see these Dev Center articles:
+Définir les secrets dans l’environnement du processus et les garder hors du dépôt.
 
-- [Python on Heroku](https://devcenter.heroku.com/categories/python)
+| Variable | Rôle |
+| --- | --- |
+| `FB_VERIFY_TOKEN` | Valeur de vérification choisie pour l’abonnement |
+| `FB_APP_SECRET` | Secret de l’application utilisé pour valider la signature SHA-256 des notifications |
+| `FB_ACCESS_TOKEN` | Jeton de la page pour répondre aux messages |
+| `MY_ID` | Identifiant de la page à ignorer lors du traitement |
+| `FB_GRAPH_VERSION` | Version de l’API Graph, par défaut `v23.0` |
+| `RAK_MENU_URL` | URL du tableau HTML, par défaut `https://services.telecom-bretagne.eu/rak/` |
+
+Lancer le serveur de développement avec `python index.py`. La route `GET /`
+répond au défi de vérification Messenger. La route `POST /` exige
+`X-Hub-Signature-256` calculé sur le corps brut. Les événements dupliqués par
+identifiant de message sont filtrés au sein de chaque lot. Un renvoi intégral
+du lot après une erreur réseau peut entraîner des réponses en double.
+
+Les horaires et le format du menu proviennent du projet d’origine. Vérifier
+l’URL du restaurant, le tableau et les horaires avant toute mise en service.
+Le lecteur attend deux sections commençant par « Plat 1 », suivies des six
+lignes de la cafétéria. En cas d’indisponibilité, le bot le signale et reste
+capable de répondre aux demandes d’horaires.

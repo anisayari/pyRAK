@@ -1,137 +1,63 @@
-# coding: utf-8
+"""Lecture du menu et reconnaissance des commandes en français."""
 
+import os
+import re
+import unicodedata
 import urllib.request
+
 from bs4 import BeautifulSoup
-import unidecode
 
 
-ponct_liste = ['.',',','!','?',';',':']
-midi_liste = ["midi","dejeuner","déjeuner","dejeune"]
-cafete_liste = ["cafet","cafeteriat","cafetariat","bar","cafet"]
-horaire_liste = ["horaire","horaires"]
-
-#DOWNLOAD MENU
-def download_menu():
-    req = urllib.request.Request('http://services.telecom-bretagne.eu/rak/')
-    the_page = urllib.request.urlopen(req)
-    page = the_page.read()
-    soup = BeautifulSoup(page, 'html.parser')
-    plats = soup.find_all("td", attrs={"class" : "col-md-4"})
-    nom_plats = soup.find_all("td", attrs={"align" : "left"})
+def parse_menu(page):
+    soup = BeautifulSoup(page, "html.parser")
     result = []
-    premier_plat=0
-    for i in range(len(plats)):
-        a = str(plats[i].getText())
-        b = str(nom_plats[i].getText())
-        result.append([a[1:-1],b[2:-2]])
-        if b[2:-2]=="Plat 1":
-            if premier_plat==1:
-                index = i
-            else:
-                premier_plat+=1
-    return result,index
+    for row in soup.find_all("tr"):
+        dish = row.select_one("td.col-md-4")
+        label = row.select_one('td[align="left"]')
+        if dish and label and dish is not label:
+            result.append([dish.get_text(" ", strip=True), label.get_text(" ", strip=True)])
+    starts = [i for i, (_, label) in enumerate(result) if label.casefold() == "plat 1"]
+    # Le tableau historique termine par six plats de la cafétéria.
+    if len(starts) < 2 or starts[1] >= len(result) - 6:
+        raise ValueError("Structure du menu inconnue")
+    return result, starts[1]
 
 
+def download_menu():
+    url = os.environ.get("RAK_MENU_URL", "https://services.telecom-bretagne.eu/rak/")
+    with urllib.request.urlopen(url, timeout=5) as response:
+        return parse_menu(response.read())
 
-# BOITE A OUTILS
-def depaquetage(sender,paquet,me,ponct_liste):
-    if sender == me :                   # C'est un ack
-        print('Reponse bien envoyee')
-        return ['ack_msg']
-    else :                              # Tous les messages que je reçois
-        messaging = paquet['entry'][0]['messaging'][0]
-        if 'message' in messaging.keys() :
-            message = paquet['entry'][0]['messaging'][0]['message']
-            if 'text' in message.keys():
-                texte = message['text']  # Ce qu on nous a envoyé
-                texte_notponct = extract_ponct(texte) # On retire la ponctuation
-                mots_du_msg = texte_notponct.split(' ') # Nous séparons les mots
-                return ['text_msg', texte, mots_du_msg]
-            elif 'attachments' in message.keys():
-                if message['attachments'][0]['type']=='location':
-                    location = message['attachments'][0]['payload']['coordinates']
-                    latitude = location['lat']
-                    longitude = location['long']
-                    return ['location_msg', latitude, longitude]
-                elif message['attachments'][0]['type']=='image':
-                    return ['image_msg']
-                else : 
-                    print(paquet)
-                    print('message avec attachment inconnu!')           
-            elif ('attachments'in message.keys()) and ('text' in paquet['entry'][0]['messaging'][0]['message'].keys()):
-                print('Rien à répondre / attachment et text présent')
-                return ['unknow_msg']
-        elif 'postback' in messaging.keys() :
-            postback = messaging['postback']['payload']
-            return ['postback_msg' , postback]
-        elif 'delivery' in messaging.keys() :
-            return ['delivery_msg']
-        elif 'read' in messaging.keys() :
-            return ['read_msg']
-        else : 
-            print('Non identifié')
-            print(paquet)
-            return ['unknow_msg'] ## PAS UTILISE ENCORE
-
-
-def similitudes (a,b):
-    return list(set(a).intersection(b))
 
 def extract_ponct(texte):
-    texte = unidecode.unidecode(texte).lower()
-    return texte
+    folded = unicodedata.normalize("NFD", texte.casefold())
+    plain = "".join(c for c in folded if not unicodedata.combining(c))
+    return re.sub(r"[^a-z0-9]+", " ", plain).strip()
+
 
 def build_choix():
-    choix_dict = {}
-    list_menu = ["Menu midi", "Menu soir", "Menu cafet", "Horaires", "Partager"]
-    i=0
-    for item in list_menu:
-        choix_dict[i] = item
-        i+=1
-    return choix_dict
+    return dict(enumerate(["Menu midi", "Menu soir", "Menu cafet", "Horaires", "Partager"]))
 
-def construct_text(menu,mots_du_msg, index):
-    texte = ''
-    if ("menu" in mots_du_msg):
-        if (similitudes(midi_liste, mots_du_msg) != []):
-            texte = "Menu du midi :" + '\n\n'
-            for i in range(index):
-                texte = texte + menu[i][1] + " : " + menu[i][0] + '\n\n'
-        elif ("soir" in mots_du_msg):
-            texte = "Menu du soir :" + '\n\n'
-            for i in range(index, len(menu) - 6):
-                texte = texte + menu[i][1] + " : " + menu[i][0] + '\n\n'
-        elif similitudes(cafete_liste, mots_du_msg) != []:
-            texte = "Menu de la cafet :" + '\n' + '\n' + \
-                    menu[len(menu) - 6][1] + " : " + \
-                    menu[len(menu) - 6][0] + '\n\n' + \
-                    menu[len(menu) - 5][1] + " : " + \
-                    menu[len(menu) - 5][0] + '\n\n' + \
-                    menu[len(menu) - 4][1] + " : " + \
-                    menu[len(menu) - 4][0] + '\n\n' + \
-                    menu[len(menu) - 3][1] + " : " + \
-                    menu[len(menu) - 3][0] + '\n\n' + \
-                    menu[len(menu) - 2][1] + " : " + \
-                    menu[len(menu) - 2][0] + '\n\n' + \
-                    menu[len(menu) - 1][1] + " : " + \
-                    menu[len(menu) - 1][0]
-    else:
-        if similitudes(horaire_liste, mots_du_msg) != []:
-            texte = "RAK :\nLundi au vendredi \n" \
-                    "11h30 - 13h15\n19h15 - 20h00\n\n" \
-                    "Samedi - Dimanche - Jours feries \n" \
-                    "12h15 - 13h\n19h15 - 20h00\n\n" \
-                    "Vacances scolaires \n11h45 - 13h" \
-                    "\n19h30 - 20h\n\n" \
-                    "BAR :\nLundi au vendredi" \
-                    " \n7h30 - 16h45"
-        elif ("partager" in mots_du_msg):
-            texte = "partager"
-        elif ("menu" in mots_du_msg):
-            texte = "Tu veux quel type de menu ? Appuie sur les boutons ci dessous"
+
+def construct_text(menu, mots_du_msg, index):
+    words = set(mots_du_msg)
+    if "menu" in words:
+        if words & {"midi", "dejeuner", "dejeune"}:
+            title, items = "du midi", menu[:index]
+        elif "soir" in words:
+            title, items = "du soir", menu[index:-6]
+        elif words & {"cafet", "cafete", "cafeteria", "cafeteriat", "cafetariat", "bar"}:
+            title, items = "de la cafétéria", menu[-6:]
         else:
-            texte = "Je suis là que pour donner le menu ne m'en demandes pas trop! 😉"
-
-    return texte
-
-
+            return "Quel menu souhaites-tu consulter ? Choisis midi, soir ou cafétéria."
+        if not items:
+            return "Le menu est momentanément indisponible. Réessaie un peu plus tard."
+        return f"Menu {title} :\n\n" + "\n\n".join(f"{label} : {dish}" for dish, label in items)
+    if words & {"horaire", "horaires"}:
+        return ("RAK :\nLundi au vendredi\n11h30 - 13h15\n19h15 - 20h00\n\n"
+                "Samedi, dimanche et jours fériés\n12h15 - 13h\n19h15 - 20h00\n\n"
+                "Vacances scolaires\n11h45 - 13h\n19h30 - 20h\n\n"
+                "BAR :\nLundi au vendredi\n7h30 - 16h45")
+    if "partager" in words:
+        return "partager"
+    return "Je peux t’indiquer les menus et les horaires du RAK."

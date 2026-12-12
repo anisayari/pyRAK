@@ -1,3 +1,6 @@
 chatenv/
 .idea/*
 __pycache__/*
+.venv/
+.env
+.env.*

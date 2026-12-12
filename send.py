@@ -1,5 +1,8 @@
 # coding: utf-8
 
+import os
+import re
+
 import requests
 
 # POUR GENERER DES PAYLOAD :
@@ -78,13 +81,20 @@ def send_choix_multiple5(sender,texte,choix_dict):
  }
 
 # ENVOYER UN PAYLOAD
-def send_paquet(token,payload):
-    r = requests.post('https://graph.facebook.com/v2.6/me/messages/?access_token=' + token, json=payload)
-    print(r.text) #affiche la reponse a l'envoi; pratique si veut l'ID ou voir si bien envoye
-    return 'nothing'
+def send_paquet(token, payload):
+    version = os.environ.get("FB_GRAPH_VERSION", "v23.0")
+    if not re.fullmatch(r"v[0-9]+[.][0-9]+", version):
+        raise ValueError("Version Graph API incorrecte")
+    response = requests.post(
+        f"https://graph.facebook.com/{version}/me/messages",
+        headers={"Authorization": f"Bearer {token}"},
+        json=payload,
+        timeout=(3, 10),
+        allow_redirects=False,
+    )
+    if not 200 <= response.status_code < 300:
+        raise requests.HTTPError("Messenger a refusé la réponse")
+
 
 def senderator(token, sender, texte, choix_dict):
-    payload = send_choix_multiple5(sender, texte, choix_dict)
-    send_paquet(token, payload)
-    print('Repas')
-    return 'nothing'
+    send_paquet(token, send_choix_multiple5(sender, texte, choix_dict))
