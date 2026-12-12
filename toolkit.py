@@ -26,7 +26,11 @@ def parse_menu(page):
 def download_menu():
     url = os.environ.get("RAK_MENU_URL", "https://services.telecom-bretagne.eu/rak/")
     with urllib.request.urlopen(url, timeout=5) as response:
-        return parse_menu(response.read())
+        limit = 2 * 1024 * 1024
+        page = response.read(limit + 1)
+        if len(page) > limit:
+            raise ValueError("Menu trop volumineux")
+        return parse_menu(page)
 
 
 def extract_ponct(texte):
@@ -39,14 +43,28 @@ def build_choix():
     return dict(enumerate(["Menu midi", "Menu soir", "Menu cafet", "Horaires", "Partager"]))
 
 
+def menu_kind(words):
+    words = set(words)
+    if "menu" not in words:
+        return None
+    if words & {"midi", "dejeuner", "dejeune"}:
+        return "midi"
+    if "soir" in words:
+        return "soir"
+    if words & {"cafet", "cafete", "cafeteria", "cafeteriat", "cafetariat", "bar"}:
+        return "cafet"
+    return None
+
+
 def construct_text(menu, mots_du_msg, index):
     words = set(mots_du_msg)
     if "menu" in words:
-        if words & {"midi", "dejeuner", "dejeune"}:
+        kind = menu_kind(words)
+        if kind == "midi":
             title, items = "du midi", menu[:index]
-        elif "soir" in words:
+        elif kind == "soir":
             title, items = "du soir", menu[index:-6]
-        elif words & {"cafet", "cafete", "cafeteria", "cafeteriat", "cafetariat", "bar"}:
+        elif kind == "cafet":
             title, items = "de la cafétéria", menu[-6:]
         else:
             return "Quel menu souhaites-tu consulter ? Choisis midi, soir ou cafétéria."

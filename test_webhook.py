@@ -2,11 +2,14 @@ import hmac
 import json
 import os
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 from unittest.mock import patch
 
 import requests
 
 import index
+from app import DeliveryCache
 from send import send_paquet
 from toolkit import construct_text, extract_ponct, parse_menu
 
@@ -37,6 +40,7 @@ class MenuTests(unittest.TestCase):
 class WebhookTests(unittest.TestCase):
     def setUp(self):
         self.client = index.app.test_client()
+        self.enterContext(patch("app.deliveries", DeliveryCache()))
         self.enterContext(patch.dict(os.environ, {"FB_APP_SECRET": "offline-test"}))
         self.enterContext(patch("app.token", "outbound-test"))
         self.sender = self.enterContext(patch("app.senderator"))
@@ -45,8 +49,10 @@ class WebhookTests(unittest.TestCase):
     def post(self, payload):
         data = json.dumps(payload).encode()
         digest = hmac.digest(b"offline-test", data, "sha256").hex()
-        return self.client.post("/", data=data, content_type="application/json",
-                                headers={"X-Hub-Signature-256": f"sha256={digest}"})
+        return index.app.test_client().post(
+            "/", data=data, content_type="application/json",
+            headers={"X-Hub-Signature-256": f"sha256={digest}"},
+        )
 
     def test_verification_fails_closed_and_returns_plain_text(self):
         with patch("index.FB_VERIFY_TOKEN", None):
@@ -91,3 +97,78 @@ class WebhookTests(unittest.TestCase):
         self.assertIn("Authorization", post.call_args.kwargs["headers"])
         self.assertFalse(post.call_args.kwargs["allow_redirects"])
         self.assertIn("timeout", post.call_args.kwargs)
+
+    def test_partial_retry_sends_only_the_failed_message(self):
+        events = [{"sender": {"id": sender}, "message": {"text": "Horaires", "mid": "m1"}}
+                  for sender in ("one", "two", "three")]
+        payload = {"entry": [{"messaging": events}]}
+        self.sender.side_effect = [None, requests.Timeout("test"), None, None]
+        with self.assertLogs(index.app.logger, level="WARNING"):
+            self.assertEqual(self.post(payload).status_code, 502)
+        self.assertEqual(self.post(payload).status_code, 200)
+        self.assertEqual(self.post(payload).status_code, 200)
+        self.assertEqual([call.args[1] for call in self.sender.call_args_list], ["one", "two", "three", "two"])
+
+    def test_overlapping_requests_do_not_acknowledge_an_unfinished_send(self):
+        started, release = Event(), Event()
+
+        def wait_then_fail(*args):
+            started.set()
+            self.assertTrue(release.wait(5))
+            raise requests.Timeout("test")
+
+        self.sender.side_effect = wait_then_fail
+        event = {"sender": {"id": "test1"}, "message": {"text": "Horaires", "mid": "m1"}}
+        payload = {"entry": [{"messaging": [event]}]}
+        with self.assertLogs(index.app.logger, level="WARNING"), ThreadPoolExecutor(1) as pool:
+            first = pool.submit(self.post, payload)
+            try:
+                self.assertTrue(started.wait(5))
+                self.assertEqual(self.post(payload).status_code, 503)
+                self.sender.assert_called_once()
+            finally:
+                release.set()
+            self.assertEqual(first.result(timeout=5).status_code, 502)
+        self.sender.side_effect = None
+        self.assertEqual(self.post(payload).status_code, 200)
+        self.assertEqual(self.post(payload).status_code, 200)
+        self.assertEqual(self.sender.call_count, 2)
+
+    @patch("app.send_paquet")
+    def test_share_and_missing_menu_choice_need_no_download_on_replay(self, share):
+        events = [{"sender": {"id": "test"}, "message": {"text": text, "mid": str(i)}}
+                  for i, text in enumerate(["Partager", "Menu ?"])]
+        for _ in range(2):
+            self.assertEqual(self.post({"entry": [{"messaging": events}]}).status_code, 200)
+        self.download.assert_not_called()
+        share.assert_called_once()
+        self.sender.assert_called_once()
+        self.assertIn("Quel menu", self.sender.call_args.args[2])
+
+    def test_cache_size_and_expiry_allow_legitimate_later_deliveries(self):
+        cache = DeliveryCache(limit=2, lifetime=30)
+        with patch("app.time.monotonic", return_value=2) as clock:
+            for key in (b"one", b"two", b"three"):
+                self.assertEqual(cache.begin(key), "new")
+                cache.finish(key, True)
+            self.assertEqual(cache.begin(b"two"), "sent")
+            self.assertEqual(cache.begin(b"one"), "new")
+            cache.finish(b"one", False)
+            clock.return_value = 32
+            self.assertEqual(cache.begin(b"two"), "new")
+
+    @patch("toolkit.urllib.request.urlopen")
+    def test_oversized_download_is_bounded(self, get):
+        from toolkit import download_menu
+
+        stream = get.return_value.__enter__.return_value
+        stream.read.side_effect = lambda limit: b"x" * limit
+        with self.assertRaises(ValueError):
+            download_menu()
+        stream.read.assert_called_once_with(2 * 1024 * 1024 + 1)
+
+    def test_text_messages_preserves_the_original_pair_interface(self):
+        from app import text_messages
+
+        event = {"sender": {"id": "test1"}, "message": {"text": "Menu, Déjeuner !", "mid": "m1"}}
+        self.assertEqual(list(text_messages([{"messaging": [event, event]}])), [("test1", ["menu", "dejeuner"])])
